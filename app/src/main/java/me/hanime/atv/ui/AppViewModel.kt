@@ -1,6 +1,10 @@
 package me.hanime.atv.ui
 
 import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import androidx.core.content.IntentCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -33,6 +37,7 @@ import me.hanime.atv.data.UpdateState
 import me.hanime.atv.data.UserInfo
 import me.hanime.atv.data.VideoDetail
 import me.hanime.atv.data.apkFileName
+import me.hanime.atv.data.verifyApkDownload
 import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -698,7 +703,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
 
     /** 用户被引导去系统设置授权时暂存待安装包，返回 App 后自动继续安装 */
-    private var pendingInstallFile by mutableStateOf<File?>(null)
+    private var awaitingPermission = false
+    private var installSession: Int? = null
+    var preparingInstall by mutableStateOf(false)
+        private set
 
     fun maybeAutoCheckUpdate() {
         val last = store.lastUpdateCheck
@@ -708,6 +716,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun checkUpdate(silent: Boolean = false) {
+        if (updateState is UpdateState.Ready) {
+            if (!silent) openUpdateDialog()
+            return
+        }
         if (updateState is UpdateState.Checking || updateState is UpdateState.Downloading) return
         updateState = UpdateState.Checking
         viewModelScope.launch {
@@ -726,6 +738,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissUpdateDialog() {
+        awaitingPermission = false
+        clearInstallSession()
         showUpdateDialog = false
         installHint = null
     }
@@ -738,16 +752,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openUpdateDialog() {
-        if (updateState is UpdateState.Available || updateState is UpdateState.Downloading ||
-            updateState is UpdateState.Ready
-        ) {
-            showUpdateDialog = true
-        }
+        if (updateInfoOrNull() != null) showUpdateDialog = true
     }
 
     fun downloadUpdate() {
-        val available = updateState as? UpdateState.Available ?: return
-        val info = available.info
+        val info = when (val state = updateState) {
+            is UpdateState.Available -> state.info
+            is UpdateState.Failed -> state.info
+            else -> return
+        }
         val url = info.apkUrl
         if (url.isNullOrBlank()) {
             ApkInstaller.openReleasePage(app, info.pageUrl)
@@ -756,18 +769,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val target = File(app.cacheDir.resolve("updates"), apkFileName(info))
         installHint = null
-        pendingInstallFile = null
+        awaitingPermission = false
         viewModelScope.launch {
             updateState = UpdateState.Downloading(info, 0f, 0L)
             var lastPercent = -1
             val result = runCatching {
                 app.client.download(url, target) { read, total ->
-                    val fraction = if (total > 0) read.toFloat() / total else 0f
+                    val size = if (total > 0) total else info.apkSize
+                    val fraction = if (size > 0) read.toFloat() / size else 0f
                     val percent = (fraction * 100).toInt()
                     if (percent != lastPercent) {
                         lastPercent = percent
                         updateState = UpdateState.Downloading(info, fraction.coerceIn(0f, 1f), read)
                     }
+                }.also { file ->
+                    withContext(Dispatchers.IO) { verifyApkDownload(file, info.apkSize) }
                 }
             }
             result.onSuccess { file ->
@@ -778,65 +794,108 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 canInstallPackages = ApkInstaller.canRequestInstall(app)
                 showToast("下载完成，按「立即安装」继续")
             }.onFailure {
-                updateState = UpdateState.Failed(it.toUserMessage())
+                updateState = UpdateState.Failed(info, it.toUserMessage())
                 showToast("下载失败：${it.toUserMessage()}")
             }
         }
     }
 
-    /**
-     * 拉起系统安装器。
-     * - 安装包不存在：提示并保留弹窗；
-     * - 没有"安装未知应用"权限：记录待安装包、跳系统设置、保持弹窗，返回后由 onAppResume 自动继续；
-     * - 安装器启动失败：保持弹窗并给出提示（引导去设置）。
-     */
-    fun installUpdate(file: File? = null) {
-        val apk = file ?: (updateState as? UpdateState.Ready)?.file
-        if (apk == null || !apk.exists() || apk.length() <= 0L) {
-            installHint = "安装包不存在或已损坏，请重新下载"
-            // 回到 Available，让弹窗重新出现“立即更新”，否则 Ready 状态只能反复点“立即安装”
-            (updateState as? UpdateState.Ready)?.let { updateState = UpdateState.Available(it.info) }
-            showToast("安装包不存在，请重新下载")
-            showUpdateDialog = true
+    /** 授权和系统确认均须用户操作。兼容模式仅从前台按钮传入 Context。 */
+    fun installUpdate(compatibilityContext: Context? = null) {
+        if (preparingInstall) return
+        val ready = updateState as? UpdateState.Ready ?: return
+        val apk = ready.file
+        showUpdateDialog = true
+        if (!apk.isFile || apk.length() <= 0 || (ready.info.apkSize > 0 && apk.length() != ready.info.apkSize)) {
+            installHint = "安装包已丢失或不完整，请重新下载"
+            updateState = UpdateState.Available(ready.info)
             return
         }
         canInstallPackages = ApkInstaller.canRequestInstall(app)
         if (!canInstallPackages) {
-            pendingInstallFile = apk
-            installHint = "已打开「允许安装应用」设置，允许后返回会自动继续"
-            showUpdateDialog = true
-            showToast("请在系统设置中允许 Hanime ATV 安装应用")
-            ApkInstaller.openInstallPermissionSettings(app)
+            awaitingPermission = ApkInstaller.openInstallPermissionSettings(app)
+            installHint = if (awaitingPermission) {
+                "请允许 Hanime ATV 安装应用，返回后会自动继续"
+            } else {
+                "请在电视的安全设置中允许 Hanime ATV 安装未知应用"
+            }
             return
         }
-        if (ApkInstaller.install(app, apk)) {
-            pendingInstallFile = null
-            installHint = null
-            showUpdateDialog = false
-        } else {
-            installHint = "无法启动系统安装器，请先允许「安装未知应用」再重试"
-            showUpdateDialog = true
-            showToast("无法启动系统安装器，请检查安装权限")
+        awaitingPermission = false
+        clearInstallSession()
+        if (compatibilityContext != null) {
+            installHint = if (ApkInstaller.installCompatible(compatibilityContext, apk)) {
+                "请在系统安装页确认。若未弹出，请检查电视的应用安装限制"
+            } else {
+                "无法打开系统安装器，请检查电视的应用安装限制"
+            }
+            return
+        }
+
+        preparingInstall = true
+        installHint = "正在准备安装包…"
+        viewModelScope.launch {
+            try {
+                val id = withContext(Dispatchers.IO) { ApkInstaller.prepare(app, apk) }
+                installSession = id
+                if (!showUpdateDialog || updateState != ready) {
+                    clearInstallSession()
+                    return@launch
+                }
+                ApkInstaller.commit(app, id)
+                installHint = "正在等待系统确认…"
+            } catch (e: Exception) {
+                clearInstallSession()
+                installHint = "无法创建系统安装会话，请检查剩余空间或选择「兼容安装」"
+            } finally {
+                preparingInstall = false
+            }
         }
     }
 
-    /** 打开"安装未知应用"授权页（弹窗里的兜底入口） */
-    fun openInstallPermissionSettings() {
-        (updateState as? UpdateState.Ready)?.file?.let { pendingInstallFile = it }
-        installHint = "已打开「允许安装应用」设置，允许后返回会自动继续"
-        showUpdateDialog = true
-        ApkInstaller.openInstallPermissionSettings(app)
-        canInstallPackages = ApkInstaller.canRequestInstall(app)
+    private fun clearInstallSession() {
+        installSession?.let { ApkInstaller.abandon(app, it) }
+        installSession = null
     }
 
-    /** 从系统设置返回时调用：拿到了安装权限就自动继续之前的安装 */
+    fun onInstallStatus(context: Context, result: Intent) {
+        val id = result.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+        if (id != installSession) return
+        val status = result.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            val confirm = IntentCompat.getParcelableExtra(result, Intent.EXTRA_INTENT, Intent::class.java)
+            if (!showUpdateDialog || confirm == null || runCatching { context.startActivity(confirm) }.isFailure) {
+                clearInstallSession()
+                installHint = "无法打开确认页，请选择「兼容安装」"
+            }
+            return
+        }
+        installSession = null
+        installHint = when (status) {
+            PackageInstaller.STATUS_SUCCESS -> {
+                updateState = UpdateState.Idle
+                showUpdateDialog = false
+                null
+            }
+            PackageInstaller.STATUS_FAILURE_ABORTED -> "安装已取消，可重新安装"
+            PackageInstaller.STATUS_FAILURE_BLOCKED -> "电视阻止了安装，请检查未知来源权限和系统安全设置"
+            PackageInstaller.STATUS_FAILURE_STORAGE -> "电视存储空间不足，请清理空间后重试"
+            PackageInstaller.STATUS_FAILURE_CONFLICT -> "与已安装版本冲突，请确认安装包签名是否一致"
+            PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "当前电视系统不兼容此安装包"
+            PackageInstaller.STATUS_FAILURE_INVALID -> {
+                (updateState as? UpdateState.Ready)?.let { updateState = UpdateState.Available(it.info) }
+                "系统判定安装包无效，请重新下载"
+            }
+            else -> "系统安装失败，请选择「兼容安装」重试"
+        }
+    }
+
     fun onAppResume() {
-        val granted = ApkInstaller.canRequestInstall(app)
-        canInstallPackages = granted
-        val pending = pendingInstallFile ?: return
-        if (!granted) return
-        pendingInstallFile = null
-        installUpdate(pending)
+        canInstallPackages = ApkInstaller.canRequestInstall(app)
+        if (!awaitingPermission) return
+        awaitingPermission = false
+        if (canInstallPackages) installUpdate()
+        else installHint = "尚未获得安装权限，请在电视安全设置中允许 Hanime ATV 安装应用"
     }
 
     // ------------------------------------------------------------ 提示
@@ -857,6 +916,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         is UpdateState.Available -> state.info
         is UpdateState.Downloading -> state.info
         is UpdateState.Ready -> state.info
+        is UpdateState.Failed -> state.info
         else -> null
     }
 }

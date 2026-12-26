@@ -10,6 +10,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
+import me.hanime.atv.data.InstallStatusReceiver
 import me.hanime.atv.ui.AppRoot
 import me.hanime.atv.ui.AppViewModel
 import me.hanime.atv.ui.theme.HanimeTheme
@@ -22,6 +27,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 仅在电视前台打开系统确认页，避免后台启动 Activity 被系统拦截。
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                InstallStatusReceiver.results.collect { vm.onInstallStatus(this@MainActivity, it) }
+            }
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {

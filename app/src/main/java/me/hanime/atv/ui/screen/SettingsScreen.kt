@@ -185,12 +185,11 @@ fun SettingsScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
                             fontSize = 12.sp,
                         )
                         Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            TvButton("立即安装", { vm.installUpdate(state.file) }, primary = true)
-                            if (!vm.canInstallPackages) {
-                                TvButton("打开安装权限设置", { vm.openInstallPermissionSettings() })
-                            }
-                        }
+                        TvButton(
+                            if (vm.canInstallPackages) "立即安装" else "去授权安装",
+                            { vm.installUpdate() },
+                            primary = true,
+                        )
                     }
 
                     is UpdateState.Failed -> {

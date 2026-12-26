@@ -28,6 +28,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,6 +54,7 @@ fun UpdateHost(vm: AppViewModel) {
     if (!vm.showUpdateDialog || info == null) return
 
     val state = vm.updateState
+    val context = LocalContext.current
     val primaryFocus = remember { FocusRequester() }
 
     // Downloading -> Ready -> Failed 按钮会更换，状态一变就重新把焦点交给主按钮
@@ -104,7 +106,7 @@ fun UpdateHost(vm: AppViewModel) {
                 )
                 Spacer(Modifier.height(16.dp))
 
-                if (info.notes.isNotBlank()) {
+                if (state !is UpdateState.Ready && info.notes.isNotBlank()) {
                     Text(
                         info.notes,
                         color = Palette.TextSecondary,
@@ -137,7 +139,8 @@ fun UpdateHost(vm: AppViewModel) {
                         Text("下载完成", color = Palette.Success, fontSize = 13.sp)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "按「立即安装」继续，系统会弹出安装确认界面",
+                            if (vm.canInstallPackages) "请在系统安装页确认。若未弹出，可尝试「兼容安装」"
+                            else "请允许 Hanime ATV 安装未知应用，授权后返回会自动继续",
                             color = Palette.TextTertiary,
                             fontSize = 11.sp,
                         )
@@ -152,26 +155,15 @@ fun UpdateHost(vm: AppViewModel) {
                     else -> Unit
                 }
 
-                // 安装失败 / 需要授权时的提示与入口
-                val hint = vm.installHint ?: missingPermissionHint(state, vm.canInstallPackages)
+                val hint = vm.installHint
                 if (!hint.isNullOrBlank()) {
                     Text(
                         hint,
-                        color = if (vm.canInstallPackages) Palette.Danger else Palette.Success,
+                        color = Palette.TextPrimary,
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
                     )
                     Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        // 只在确实缺权限时才给"去授权"入口（安装包丢失等提示不需要它）
-                        if (!vm.canInstallPackages) {
-                            TvButton("打开安装权限设置", onClick = { vm.openInstallPermissionSettings() })
-                        }
-                        if (state is UpdateState.Ready && vm.canInstallPackages) {
-                            TvButton("重试安装", onClick = { vm.installUpdate(state.file) })
-                        }
-                    }
-                    Spacer(Modifier.height(14.dp))
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -185,13 +177,19 @@ fun UpdateHost(vm: AppViewModel) {
                         }
 
                         is UpdateState.Ready -> {
-                            val ready = state
                             TvButton(
-                                "立即安装",
-                                onClick = { vm.installUpdate(ready.file) },
+                                when {
+                                    vm.preparingInstall -> "准备中…"
+                                    !vm.canInstallPackages -> "去授权安装"
+                                    else -> "立即安装"
+                                },
+                                onClick = { vm.installUpdate() },
                                 primary = true,
                                 focusRequester = primaryFocus,
                             )
+                            if (vm.canInstallPackages) {
+                                TvButton("兼容安装", onClick = { vm.installUpdate(context) })
+                            }
                             TvButton("稍后", onClick = { vm.dismissUpdateDialog() })
                         }
 
@@ -221,14 +219,6 @@ fun UpdateHost(vm: AppViewModel) {
         }
     }
 }
-
-/** Ready 但还没有"安装未知应用"权限时，给一行提示 */
-private fun missingPermissionHint(state: UpdateState, canInstallPackages: Boolean): String? =
-    if (state is UpdateState.Ready && !canInstallPackages) {
-        "还没有允许本应用安装应用，点「打开安装权限设置」授权后返回会自动继续"
-    } else {
-        null
-    }
 
 @Composable
 private fun DownloadBar(progress: Float) {

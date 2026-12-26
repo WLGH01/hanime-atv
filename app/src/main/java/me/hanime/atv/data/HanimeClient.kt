@@ -98,7 +98,7 @@ class HanimeClient(context: Context) {
                             if (read < 0) break
                             output.write(buffer, 0, read)
                             written += read
-                            onProgress(written, if (total > 0) total else written)
+                            onProgress(written, total)
                         }
                     }
                 }

@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -64,10 +65,14 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
 
     BackHandler(enabled = vm.backStack.size > 1) { vm.goBack() }
 
+    val homeStateHolder = rememberSaveableStateHolder()
     val railFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         delay(250)
-        runCatching { railFocus.requestFocus() }
+        // 首页内容已就绪时，由首页恢复焦点，避免侧栏抢走选中项。
+        if (vm.screen == Screen.Home && vm.homeState !is Loadable.Success) {
+            runCatching { railFocus.requestFocus() }
+        }
     }
 
     Box(
@@ -92,7 +97,9 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 when (current) {
-                    Screen.Home -> HomeScreen(vm, Modifier.fillMaxSize())
+                    Screen.Home -> homeStateHolder.SaveableStateProvider("home") {
+                        HomeScreen(vm, Modifier.fillMaxSize())
+                    }
                     Screen.Discover -> DiscoverScreen(vm, Modifier.fillMaxSize())
                     Screen.Search -> SearchScreen(vm, Modifier.fillMaxSize())
                     Screen.Favorites -> FavoritesScreen(vm, Modifier.fillMaxSize())

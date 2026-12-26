@@ -238,5 +238,5 @@ sealed interface UpdateState {
     data class Available(val info: UpdateInfo) : UpdateState
     data class Downloading(val info: UpdateInfo, val progress: Float, val bytes: Long) : UpdateState
     data class Ready(val info: UpdateInfo, val file: java.io.File) : UpdateState
-    data class Failed(val message: String) : UpdateState
+    data class Failed(val info: UpdateInfo, val message: String) : UpdateState
 }

@@ -1,16 +1,14 @@
 package me.hanime.atv.data
 
-import android.content.Context
-import android.content.Intent
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
-import java.net.URI
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
 
 /**
  * 通过 GitHub Releases 做应用内更新：
@@ -104,68 +102,13 @@ fun apkFileName(info: UpdateInfo): String {
     return "HanimeATV-v${info.version}-release.apk"
 }
 
-object ApkInstaller {
-
-    private fun fileProviderAuthority(context: Context) = "${context.packageName}.fileprovider"
-
-    /** Android 8+ 需要用户允许"安装未知来源应用"，没有权限时先引导去设置 */
-    fun canRequestInstall(context: Context): Boolean =
-        android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O ||
-            context.packageManager.canRequestPackageInstalls()
-
-    /**
-     * 打开"安装未知应用"授权页。
-     * 部分 ROM 没有 ACTION_MANAGE_UNKNOWN_APP_SOURCES 的对应页面，失败时退到应用列表/系统设置。
-     */
-    fun openInstallPermissionSettings(context: Context) {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return
-        val opened = runCatching {
-            val intent = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
-                .setData(android.net.Uri.parse("package:${context.packageName}"))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-        }.isSuccess
-        if (opened) return
-        val fallback = runCatching {
-            context.startActivity(
-                Intent(android.provider.Settings.ACTION_APPLICATION_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-        }.isSuccess
-        if (fallback) return
-        runCatching {
-            context.startActivity(
-                Intent(android.provider.Settings.ACTION_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
+internal fun verifyApkDownload(file: File, expectedSize: Long) {
+    if (file.length() == 0L || (expectedSize > 0 && file.length() != expectedSize)) {
+        throw IOException("安装包下载不完整，请重新下载")
+    }
+    ZipFile(file).use { zip ->
+        if (zip.getEntry("AndroidManifest.xml") == null) {
+            throw IOException("下载的文件不是有效的安装包")
         }
     }
-
-    /**
-     * 拉起系统安装器。返回 true 表示成功启动了安装界面。
-     * 注意：FileProvider 的 content:// URI 必须同时带 FLAG_GRANT_READ_URI_PERMISSION 和 clipData，
-     * 否则部分 ROM（小米/华为/Vivo 等）的包安装器读不到文件，表现为"无法跳出安装界面"。
-     */
-    fun install(context: Context, apk: File): Boolean = runCatching {
-        if (!apk.exists() || apk.length() <= 0L) return@runCatching false
-        val uri = FileProvider.getUriForFile(context, fileProviderAuthority(context), apk)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            // 部分 ROM 只认 clipData 里的 URI 授权，setData 单独设置不够
-            clipData = android.content.ClipData.newRawUri("", uri)
-        }
-        context.startActivity(intent)
-        true
-    }.getOrDefault(false)
-
-    fun openReleasePage(context: Context, url: String) {
-        if (url.isBlank()) return
-        runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
-        }
-    }
-
-    @Suppress("unused")
-    private fun hostOf(url: String): String = runCatching { URI(url).host.orEmpty() }.getOrDefault("")
 }
