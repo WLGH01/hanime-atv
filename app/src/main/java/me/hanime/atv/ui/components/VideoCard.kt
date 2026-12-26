@@ -39,6 +39,8 @@ fun VideoCard(
     progressText: String? = null,
     /** 默认跟随卡片来源：分类/标签页的竖版海报用 2:3，其余用 16:9 */
     portrait: Boolean = card.portrait,
+    /** 横向列表预留两行标题和一行信息，避免可见卡片变化时整排跳动。 */
+    reserveTextSpace: Boolean = false,
 ) {
     TvFocusable(
         onClick = onClick,
@@ -106,13 +108,14 @@ fun VideoCard(
                 text = card.title,
                 color = if (focused) Color.White else Palette.TextPrimary,
                 fontSize = 11.sp,
+                minLines = if (reserveTextSpace) 2 else 1,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.fillMaxWidth(),
             )
             val sub = progressText ?: listOfNotNull(card.uploader, card.views).joinToString(" · ")
-            if (sub.isNotBlank()) {
+            if (reserveTextSpace || sub.isNotBlank()) {
                 Spacer(Modifier.height(3.dp))
                 Text(
                     text = sub,

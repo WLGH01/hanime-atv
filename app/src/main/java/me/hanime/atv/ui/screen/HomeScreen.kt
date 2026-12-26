@@ -11,15 +11,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -87,18 +84,22 @@ private fun HomeContent(vm: AppViewModel, page: HomePage, modifier: Modifier = M
             }
         }
 
-        itemsIndexed(page.rows) { index, row ->
+        items(page.rows) { row ->
             Column(Modifier.padding(top = 6.dp, bottom = 10.dp)) {
                 SectionTitle(
                     row.title,
                     Modifier.padding(start = 32.dp, end = 32.dp, top = 6.dp, bottom = 8.dp),
                 )
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 32.dp, vertical = 4.dp),
+                    contentPadding = homeRowPadding,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     items(row.items, key = { it.code }) { card ->
-                        VideoCard(card = card, onClick = { vm.openDetail(card.code) })
+                        VideoCard(
+                            card = card,
+                            onClick = { vm.openDetail(card.code) },
+                            reserveTextSpace = true,
+                        )
                     }
                 }
             }
@@ -208,12 +209,15 @@ private fun HeroSection(
     }
 }
 
+// 给获得焦点时的 1.07 倍缩放留出上下空间。
+private val homeRowPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp)
+
 @Composable
 private fun ContinueWatchingRow(vm: AppViewModel) {
     Column(Modifier.padding(top = 4.dp, bottom = 8.dp)) {
         SectionTitle("继续观看", Modifier.padding(start = 32.dp, top = 4.dp, bottom = 8.dp))
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 32.dp, vertical = 4.dp),
+            contentPadding = homeRowPadding,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             items(vm.history.take(12), key = { it.code }) { item ->
@@ -222,6 +226,7 @@ private fun ContinueWatchingRow(vm: AppViewModel) {
                     onClick = { vm.openDetail(item.code) },
                     progress = item.progress,
                     progressText = "已看 ${(item.progress * 100).toInt()}%",
+                    reserveTextSpace = true,
                 )
             }
         }

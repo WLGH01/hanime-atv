@@ -74,16 +74,17 @@ fun TvFocusable(
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .onFocusChanged {
                 focused = it.isFocused
                 onFocused(it.isFocused)
             }
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .focusable(enabled = enabled)
+            // 焦点定位使用原始边界，避免滚动跟随缩放动画调整位置。
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .onKeyEvent { event ->
                 if (event.type == KeyEventType.KeyUp &&
                     (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.Spacebar)
