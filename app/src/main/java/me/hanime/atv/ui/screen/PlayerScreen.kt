@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
@@ -90,6 +91,7 @@ import java.util.Locale
 
 /** 控制层无操作后自动淡出的时间 */
 private const val AUTO_HIDE_MS = 5_000L
+private const val SEEK_HIDE_MS = 1_500L
 
 /** 快进 / 快退步长（也是进度条左右键步长） */
 private const val SEEK_STEP_MS = 10_000L
@@ -103,6 +105,7 @@ private const val REFERER = "https://hanime1.me/"
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 
 private enum class PlayerMenu { None, Quality, Speed }
+private enum class Controls { Hidden, Seeking, Full }
 
 // ---------------------------------------------------------------- 工具
 
@@ -191,7 +194,8 @@ private fun PlayerContent(vm: AppViewModel, video: VideoDetail, modifier: Modifi
     var reloadTick by remember { mutableIntStateOf(0) }
 
     // 控制层状态
-    var controlsVisible by remember { mutableStateOf(true) }
+    var controls by remember(video.code) { mutableStateOf(Controls.Full) }
+    var dragging by remember(video.code) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(PlayerMenu.None) }
     var interactionTick by remember { mutableIntStateOf(0) }
     var hint by remember { mutableStateOf<String?>(null) }
@@ -200,6 +204,7 @@ private fun PlayerContent(vm: AppViewModel, video: VideoDetail, modifier: Modifi
 
     val rootFocus = remember { FocusRequester() }
     val seekFocus = remember { FocusRequester() }
+    val playFocus = remember { FocusRequester() }
     val menuFocus = remember { FocusRequester() }
 
     // ------------------------------------------------------------ 小动作
@@ -210,12 +215,19 @@ private fun PlayerContent(vm: AppViewModel, video: VideoDetail, modifier: Modifi
 
     fun reveal() {
         bump()
-        if (!controlsVisible) controlsVisible = true
+        controls = Controls.Full
     }
 
     fun currentDuration(): Long {
         val p = exoPlayer ?: return 0L
         return if (p.duration > 0L) p.duration else 0L
+    }
+
+    fun showSeekBar() {
+        controls = Controls.Seeking
+        menu = PlayerMenu.None
+        hint = null
+        bump()
     }
 
     fun seekTo(targetMs: Long) {
@@ -224,18 +236,12 @@ private fun PlayerContent(vm: AppViewModel, video: VideoDetail, modifier: Modifi
         val target = targetMs.coerceIn(0L, upper)
         p.seekTo(target)
         positionMs = target
-        bump()
+        showSeekBar()
     }
 
     fun seekBy(deltaMs: Long) {
         val p = exoPlayer ?: return
-        val upper = currentDuration().takeIf { it > 0L } ?: Long.MAX_VALUE
-        val target = (p.currentPosition + deltaMs).coerceIn(0L, upper)
-        p.seekTo(target)
-        positionMs = target
-        hint = if (deltaMs >= 0L) "快进 ${deltaMs / 1000} 秒" else "快退 ${-deltaMs / 1000} 秒"
-        hintTick += 1
-        bump()
+        seekTo(p.currentPosition + deltaMs)
     }
 
     fun togglePlay() {
@@ -403,23 +409,13 @@ private fun PlayerContent(vm: AppViewModel, video: VideoDetail, modifier: Modifi
 
     // ------------------------------------------------------------ 控制层自动隐藏 / 焦点
 
-    LaunchedEffect(controlsVisible, interactionTick, menu, playerError) {
-        if (!controlsVisible || menu != PlayerMenu.None || playerError != null) {
+    LaunchedEffect(controls, interactionTick, dragging, menu, playerError) {
+        if (controls == Controls.Hidden || dragging || menu != PlayerMenu.None || playerError != null) {
             return@LaunchedEffect
         }
-        delay(AUTO_HIDE_MS)
+        delay(if (controls == Controls.Seeking) SEEK_HIDE_MS else AUTO_HIDE_MS)
         runCatching { rootFocus.requestFocus() }
-        controlsVisible = false
-    }
-
-    LaunchedEffect(controlsVisible, menu, playerError) {
-        if (playerError != null) return@LaunchedEffect
-        if (controlsVisible && menu == PlayerMenu.None) {
-            delay(90)
-            runCatching { seekFocus.requestFocus() }
-        } else if (!controlsVisible) {
-            runCatching { rootFocus.requestFocus() }
-        }
+        controls = Controls.Hidden
     }
 
     LaunchedEffect(menu, playerError) {
@@ -454,38 +450,11 @@ private fun PlayerContent(vm: AppViewModel, video: VideoDetail, modifier: Modifi
             key == Key.DirectionUp || key == Key.DirectionDown ||
             key == Key.DirectionLeft || key == Key.DirectionRight
         when {
-            event.type != KeyEventType.KeyDown -> false
-            // 控制层隐藏且没有错误时：任意方向键唤出控制层
-            !controlsVisible && playerError == null -> when {
+            event.type != KeyEventType.KeyDown || playerError != null -> false
+            // 左右键只显示进度，上下键打开完整控制层。根节点有焦点时也处理这些按键。
+            controls != Controls.Full || rootFocused -> when {
                 key == Key.DirectionCenter || key == Key.Enter -> {
-                    reveal()
-                    togglePlay()
-                    true
-                }
-
-                key == Key.DirectionDown || key == Key.DirectionUp -> {
-                    reveal()
-                    true
-                }
-
-                key == Key.DirectionLeft -> {
-                    reveal()
-                    seekBy(-SEEK_STEP_MS)
-                    true
-                }
-
-                key == Key.DirectionRight -> {
-                    reveal()
-                    seekBy(SEEK_STEP_MS)
-                    true
-                }
-
-                else -> false
-            }
-
-            // 控制层可见但焦点仍然停在根节点（例如请求焦点失败）：做一层兜底
-            rootFocused -> when {
-                key == Key.DirectionCenter || key == Key.Enter -> {
+                    if (controls == Controls.Hidden) reveal()
                     togglePlay()
                     true
                 }
@@ -501,8 +470,7 @@ private fun PlayerContent(vm: AppViewModel, video: VideoDetail, modifier: Modifi
                 }
 
                 key == Key.DirectionDown || key == Key.DirectionUp -> {
-                    reveal()
-                    runCatching { seekFocus.requestFocus() }
+                    if (controls == Controls.Full) seekFocus.requestFocus() else reveal()
                     true
                 }
 
@@ -530,8 +498,8 @@ private fun PlayerContent(vm: AppViewModel, video: VideoDetail, modifier: Modifi
             .background(Color.Black)
             .focusRequester(rootFocus)
             .onFocusChanged { rootFocused = it.isFocused }
-            .focusable()
-            .onKeyEvent(onRootKey),
+            .onKeyEvent(onRootKey)
+            .focusable(),
     ) {
         // 视频画面
         AndroidView(
@@ -549,7 +517,7 @@ private fun PlayerContent(vm: AppViewModel, video: VideoDetail, modifier: Modifi
         )
 
         if (playerError == null) {
-            if (isBuffering) {
+            if (isBuffering && controls != Controls.Seeking) {
                 CircularProgressIndicator(
                     color = Palette.Accent,
                     strokeWidth = 2.5.dp,
@@ -559,7 +527,7 @@ private fun PlayerContent(vm: AppViewModel, video: VideoDetail, modifier: Modifi
                 )
             }
 
-            // 快进 / 快退 / 切清晰度的短提示
+            // 清晰度 / 倍速的短提示
             AnimatedVisibility(
                 visible = hint != null,
                 enter = fadeIn(tween(120)),
@@ -585,9 +553,9 @@ private fun PlayerContent(vm: AppViewModel, video: VideoDetail, modifier: Modifi
 
             // 控制层
             AnimatedVisibility(
-                visible = controlsVisible,
+                visible = controls == Controls.Full,
                 enter = fadeIn(tween(160)),
-                exit = fadeOut(tween(280)),
+                exit = fadeOut(tween(120)),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 Box(Modifier.fillMaxSize()) {
@@ -596,7 +564,7 @@ private fun PlayerContent(vm: AppViewModel, video: VideoDetail, modifier: Modifi
                         Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .height(200.dp)
+                            .height(140.dp)
                             .background(
                                 Brush.verticalGradient(
                                     listOf(Color(0xD9000000), Color(0x00000000)),
@@ -608,7 +576,7 @@ private fun PlayerContent(vm: AppViewModel, video: VideoDetail, modifier: Modifi
                         Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .height(300.dp)
+                            .height(150.dp)
                             .background(
                                 Brush.verticalGradient(
                                     listOf(Color(0x00000000), Color(0xCC000000), Color(0xF2000000)),
@@ -632,14 +600,10 @@ private fun PlayerContent(vm: AppViewModel, video: VideoDetail, modifier: Modifi
                         sourceIndex = sourceIndex,
                         speed = speed,
                         isPlaying = isPlaying,
-                        positionMs = positionMs,
-                        bufferedMs = bufferedMs,
-                        durationMs = durationMs,
-                        seekFocus = seekFocus,
+                        playFocus = playFocus,
                         menuFocus = menuFocus,
                         onTogglePlay = { togglePlay() },
                         onSeekDelta = { delta -> seekBy(delta) },
-                        onSeekTo = { target -> seekTo(target) },
                         onOpenMenu = { target ->
                             menu = target
                             bump()
@@ -655,9 +619,38 @@ private fun PlayerContent(vm: AppViewModel, video: VideoDetail, modifier: Modifi
                             bump()
                         },
                         onInteract = { bump() },
-                        modifier = Modifier.align(Alignment.BottomCenter),
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 46.dp),
                     )
                 }
+            }
+
+            // 与完整控制层分开，收起按钮时保留同一条轨道和正在进行的拖动。
+            AnimatedVisibility(
+                visible = controls != Controls.Hidden,
+                enter = fadeIn(tween(100)),
+                exit = fadeOut(tween(150)),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                LaunchedEffect(controls, menu) {
+                    if (controls != Controls.Hidden && menu == PlayerMenu.None) {
+                        seekFocus.requestFocus()
+                    }
+                }
+                SeekBar(
+                    positionMs = positionMs,
+                    bufferedMs = bufferedMs,
+                    durationMs = durationMs,
+                    focusRequester = seekFocus,
+                    playFocus = if (controls == Controls.Full) playFocus else FocusRequester.Default,
+                    onSeekDelta = { seekBy(it) },
+                    onSeekTo = { seekTo(it) },
+                    onDragging = {
+                        dragging = it
+                        if (it) showSeekBar()
+                    },
+                    onTogglePlay = { togglePlay() },
+                    onInteract = { bump() },
+                )
             }
         } else {
             val message = playerError ?: ""
@@ -733,14 +726,10 @@ private fun BottomControls(
     sourceIndex: Int,
     speed: Float,
     isPlaying: Boolean,
-    positionMs: Long,
-    bufferedMs: Long,
-    durationMs: Long,
-    seekFocus: FocusRequester,
+    playFocus: FocusRequester,
     menuFocus: FocusRequester,
     onTogglePlay: () -> Unit,
     onSeekDelta: (Long) -> Unit,
-    onSeekTo: (Long) -> Unit,
     onOpenMenu: (PlayerMenu) -> Unit,
     onSelectQuality: (Int) -> Unit,
     onSelectSpeed: (Int) -> Unit,
@@ -751,8 +740,7 @@ private fun BottomControls(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 34.dp)
-            .padding(bottom = 22.dp),
+            .padding(horizontal = 34.dp),
     ) {
         if (menu != PlayerMenu.None) {
             val isQuality = menu == PlayerMenu.Quality
@@ -780,7 +768,7 @@ private fun BottomControls(
             Spacer(Modifier.height(14.dp))
         }
 
-        Column(
+        Row(
             Modifier
                 .fillMaxWidth()
                 .shadow(16.dp, barShape)
@@ -791,43 +779,35 @@ private fun BottomControls(
                     ),
                 )
                 .padding(horizontal = 22.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            SeekBar(
-                positionMs = positionMs,
-                bufferedMs = bufferedMs,
-                durationMs = durationMs,
-                focusRequester = seekFocus,
-                onSeekDelta = onSeekDelta,
-                onSeekTo = onSeekTo,
-                onTogglePlay = onTogglePlay,
-                onInteract = onInteract,
-            )
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ControlTile(onClick = onTogglePlay, onFocused = onInteract) {
-                    PlayGlyph(isPlaying)
-                }
-                Spacer(Modifier.width(12.dp))
-                ControlTile(onClick = { onSeekDelta(-SEEK_STEP_MS) }, onFocused = onInteract) {
-                    SkipGlyph(forward = false)
-                }
-                Spacer(Modifier.width(12.dp))
-                ControlTile(onClick = { onSeekDelta(SEEK_STEP_MS) }, onFocused = onInteract) {
-                    SkipGlyph(forward = true)
-                }
-                Spacer(Modifier.weight(1f))
-                ControlChip(
-                    text = qualityLabel,
-                    onClick = { onOpenMenu(PlayerMenu.Quality) },
-                    onFocused = onInteract,
-                )
-                Spacer(Modifier.width(12.dp))
-                ControlChip(
-                    text = speedLabel,
-                    onClick = { onOpenMenu(PlayerMenu.Speed) },
-                    onFocused = onInteract,
-                )
+            ControlTile(
+                onClick = onTogglePlay,
+                onFocused = onInteract,
+                modifier = Modifier.focusRequester(playFocus),
+            ) {
+                PlayGlyph(isPlaying)
             }
+            Spacer(Modifier.width(12.dp))
+            ControlTile(onClick = { onSeekDelta(-SEEK_STEP_MS) }, onFocused = onInteract) {
+                SkipGlyph(forward = false)
+            }
+            Spacer(Modifier.width(12.dp))
+            ControlTile(onClick = { onSeekDelta(SEEK_STEP_MS) }, onFocused = onInteract) {
+                SkipGlyph(forward = true)
+            }
+            Spacer(Modifier.weight(1f))
+            ControlChip(
+                text = qualityLabel,
+                onClick = { onOpenMenu(PlayerMenu.Quality) },
+                onFocused = onInteract,
+            )
+            Spacer(Modifier.width(12.dp))
+            ControlChip(
+                text = speedLabel,
+                onClick = { onOpenMenu(PlayerMenu.Speed) },
+                onFocused = onInteract,
+            )
         }
     }
 }
@@ -840,8 +820,10 @@ private fun SeekBar(
     bufferedMs: Long,
     durationMs: Long,
     focusRequester: FocusRequester,
+    playFocus: FocusRequester,
     onSeekDelta: (Long) -> Unit,
     onSeekTo: (Long) -> Unit,
+    onDragging: (Boolean) -> Unit,
     onTogglePlay: () -> Unit,
     onInteract: () -> Unit,
 ) {
@@ -852,32 +834,22 @@ private fun SeekBar(
     val fraction = (dragging ?: (positionMs.toFloat() / total)).coerceIn(0f, 1f)
     val bufferedFraction = (bufferedMs.toFloat() / total).coerceIn(0f, 1f)
 
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = formatTime(positionMs),
-                color = Palette.TextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = " / ",
-                color = Palette.TextTertiary,
-                fontSize = 13.sp,
-            )
-            Text(
-                text = formatTime(durationMs),
-                color = Palette.TextSecondary,
-                fontSize = 13.sp,
-            )
-        }
-        Spacer(Modifier.height(2.dp))
+    val previewMs = dragging?.let { (it * total).toLong() } ?: positionMs
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 34.dp, end = 34.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SeekTime(previewMs)
         Canvas(
             Modifier
-                .fillMaxWidth()
-                .height(30.dp)
+                .weight(1f)
+                .height(34.dp)
                 .focusRequester(focusRequester)
-                .focusable()
+                .focusProperties {
+                    up = playFocus
+                    down = playFocus
+                }
                 .onFocusChanged {
                     focused = it.isFocused
                     if (it.isFocused) onInteract()
@@ -903,11 +875,11 @@ private fun SeekBar(
                         else -> false
                     }
                 }
+                .focusable()
                 .pointerInput(total) {
                     detectTapGestures(
                         onTap = { offset ->
                             onSeekTo((offset.x / size.width.toFloat() * total).toLong())
-                            onInteract()
                         },
                     )
                 }
@@ -915,27 +887,38 @@ private fun SeekBar(
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
                             dragging = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                            onInteract()
+                            onDragging(true)
                         },
                         onDragEnd = {
                             dragging?.let { value -> onSeekTo((value * total).toLong()) }
                             dragging = null
-                            onInteract()
+                            onDragging(false)
                         },
-                        onDragCancel = { dragging = null },
+                        onDragCancel = {
+                            dragging = null
+                            onDragging(false)
+                        },
                         onHorizontalDrag = { change, _ ->
                             dragging = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
                         },
                     )
                 },
         ) {
-            val trackHeight = if (focused) 6.dp.toPx() else 4.dp.toPx()
+            val trackHeight = if (focused) 3.dp.toPx() else 2.dp.toPx()
             val centerY = size.height / 2f
             val topLeftY = centerY - trackHeight / 2f
             val corner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
 
+            // 只给轨道加暗边，亮色画面也能看清进度。
+            val edge = 1.dp.toPx()
             drawRoundRect(
-                color = Color(0x33FFFFFF),
+                color = Color(0x99000000),
+                topLeft = Offset(-edge, topLeftY - edge),
+                size = Size(size.width + 2 * edge, trackHeight + 2 * edge),
+                cornerRadius = CornerRadius(trackHeight / 2f + edge),
+            )
+            drawRoundRect(
+                color = Color(0x55FFFFFF),
                 topLeft = Offset(0f, topLeftY),
                 size = Size(size.width, trackHeight),
                 cornerRadius = corner,
@@ -956,21 +939,39 @@ private fun SeekBar(
                     cornerRadius = corner,
                 )
             }
-            if (focused) {
+            if (focused || dragging != null) {
                 val thumbX = size.width * fraction
                 drawCircle(
                     color = Palette.Accent.copy(alpha = 0.35f),
-                    radius = 10.dp.toPx(),
+                    radius = 8.dp.toPx(),
                     center = Offset(thumbX, centerY),
                 )
                 drawCircle(
                     color = Color.White,
-                    radius = 6.dp.toPx(),
+                    radius = 4.dp.toPx(),
                     center = Offset(thumbX, centerY),
                 )
             }
         }
+        SeekTime(durationMs)
     }
+}
+
+@Composable
+private fun SeekTime(timeMs: Long) {
+    Text(
+        text = formatTime(timeMs),
+        modifier = Modifier
+            .width(76.dp)
+            .background(Color(0x99000000), RoundedCornerShape(12.dp))
+            .padding(vertical = 2.dp),
+        color = Color.White,
+        fontSize = 13.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Medium,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+    )
 }
 
 // ---------------------------------------------------------------- 小控件
