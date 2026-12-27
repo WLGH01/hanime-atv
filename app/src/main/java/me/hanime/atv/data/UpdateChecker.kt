@@ -7,104 +7,106 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 
-/**
- * 通过 GitHub Releases 做应用内更新：
- * 1. 拉取 `releases/latest`（CI 以 `v<versionName>` 作为 tag）。
- * 2. 与当前 BuildConfig.VERSION_NAME 做版本比较。
- * 3. 下载 release 资产里的 APK，交给系统安装器打开。
- */
-class UpdateChecker(private val httpClient: OkHttpClient) {
+private const val REPO = "https://github.com/WLGH01/hanime-atv/releases"
+private val VERSION = Regex("""\d+\.\d+\.\d+""")
+private val SHA256 = Regex("[a-fA-F0-9]{64}")
 
-    private val client: OkHttpClient by lazy {
-        httpClient.newBuilder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .build()
+class UpdateChecker(httpClient: OkHttpClient) {
+    private val client = httpClient.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    private fun fetch(url: String): JSONObject {
+        val request = Request.Builder().url(url).header("Cache-Control", "no-cache").build()
+        return client.newCall(request).execute().use { res ->
+            if (!res.isSuccessful) throw IOException("更新服务返回 HTTP ${res.code}")
+            JSONObject(res.body?.string().orEmpty())
+        }
     }
 
-    suspend fun latest(currentVersion: String): UpdateInfo? = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url(LATEST_RELEASE_URL)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", USER_AGENT)
-            .get()
-            .build()
-        val response = client.newCall(request).execute()
-        response.use { res ->
-            if (!res.isSuccessful) return@withContext null
-            val text = res.body?.string().orEmpty()
-            if (text.isBlank()) return@withContext null
-            val json = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
-            val tag = json.optString("tag_name").trim()
-            val version = tag.removePrefix("v").removePrefix("V")
-            if (version.isBlank() || compareVersions(version, currentVersion) <= 0) return@withContext null
-
-            val assets = json.optJSONArray("assets")
-            var apkUrl: String? = null
-            var apkSize = 0L
-            if (assets != null) {
-                val candidates = (0 until assets.length()).mapNotNull { i ->
-                    assets.optJSONObject(i)?.takeIf {
-                        it.optString("name").endsWith(".apk", ignoreCase = true)
-                    }
-                }
-                // 优先 release 包（debug 包 applicationId 带 .debug，不应覆盖安装）
-                val chosen = candidates.firstOrNull {
-                    it.optString("name").contains("release", ignoreCase = true)
-                } ?: candidates.firstOrNull()
-                chosen?.let {
-                    apkUrl = it.optString("browser_download_url").ifBlank { null }
-                    apkSize = it.optLong("size", 0L)
-                }
-            }
-
-            UpdateInfo(
-                version = version,
-                title = json.optString("name").ifBlank { "Hanime ATV v$version" },
-                notes = json.optString("body").take(1200).trim(),
-                pageUrl = json.optString("html_url"),
-                apkUrl = apkUrl,
-                apkSize = apkSize,
-                publishedAt = json.optString("published_at"),
-            )
+    suspend fun latest(currentVersion: String, currentCode: Int): UpdateInfo? = withContext(Dispatchers.IO) {
+        // 清单随正式包发布，旧 Release 和无法连接下载域名的设备仍可使用 GitHub API。
+        val info = try {
+            parseManifest(fetch("$REPO/latest/download/update.json"))
+        } catch (_: Exception) {
+            val json = fetch("https://api.github.com/repos/WLGH01/hanime-atv/releases/latest")
+            val version = json.getString("tag_name").removePrefix("v")
+            require(VERSION.matches(version)) { "发布版本号无效" }
+            if (compareVersions(version, currentVersion) <= 0) return@withContext null
+            parseRelease(json)
+        }
+        info.takeIf {
+            compareVersions(it.version, currentVersion) > 0 && (it.versionCode == null || it.versionCode > currentCode)
         }
     }
 
     companion object {
-        private const val LATEST_RELEASE_URL = "https://api.github.com/repos/WLGH01/hanime-atv/releases/latest"
-        private const val USER_AGENT = "HanimeATV-Update"
+        internal fun parseManifest(json: JSONObject): UpdateInfo {
+            require(json.getInt("schema") == 1 && json.getString("package_name") == "me.hanime.atv")
+            val version = json.getString("version_name")
+            val code = json.getInt("version_code")
+            val size = json.getLong("size")
+            val sha = json.getString("sha256")
+            require(VERSION.matches(version) && code > 0 && size > 0 && SHA256.matches(sha))
+            val url = json.getString("download_url")
+            require(url == "$REPO/download/v$version/HanimeATV-v$version-release.apk")
+            return UpdateInfo(version, "Hanime ATV v$version", json.optString("release_notes").take(1200),
+                "$REPO/tag/v$version", url, size, "", sha, code)
+        }
 
-        /** 语义化版本比较：返回 >0 表示 a 比 b 新 */
+        internal fun parseRelease(json: JSONObject): UpdateInfo {
+            val version = json.getString("tag_name").removePrefix("v")
+            require(VERSION.matches(version)) { "发布版本号无效" }
+            val assets = json.getJSONArray("assets")
+            val name = "HanimeATV-v$version-release.apk"
+            val apk = (0 until assets.length()).map { assets.getJSONObject(it) }
+                .firstOrNull { it.optString("name") == name }
+                ?: error("正式安装包尚未发布，请稍后重试")
+            val url = apk.getString("browser_download_url")
+            val sha = apk.optString("digest", "").removePrefix("sha256:")
+            require(url == "$REPO/download/v$version/$name" && apk.getLong("size") > 0 &&
+                SHA256.matches(sha)) { "正式安装包信息不完整" }
+            return UpdateInfo(version, json.optString("name"), json.optString("body").take(1200),
+                "$REPO/tag/v$version", url, apk.getLong("size"), json.optString("published_at"), sha)
+        }
+
         fun compareVersions(a: String, b: String): Int {
-            fun parts(v: String): List<Int> = v.trim().removePrefix("v").removePrefix("V")
-                .split('.', '-', '+')
+            fun parts(v: String) = v.trim().removePrefix("v").removePrefix("V").split('.', '-', '+')
                 .map { token -> token.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
             val pa = parts(a)
             val pb = parts(b)
-            val size = maxOf(pa.size, pb.size)
-            for (i in 0 until size) {
-                val x = pa.getOrElse(i) { 0 }
-                val y = pb.getOrElse(i) { 0 }
-                if (x != y) return x.compareTo(y)
+            for (i in 0 until maxOf(pa.size, pb.size)) {
+                val cmp = pa.getOrElse(i) { 0 }.compareTo(pb.getOrElse(i) { 0 })
+                if (cmp != 0) return cmp
             }
             return 0
         }
     }
 }
 
-/** 生成 release APK 的本地文件名 */
-fun apkFileName(info: UpdateInfo): String {
-    val raw = info.apkUrl?.substringAfterLast('/').orEmpty()
-    if (raw.isNotBlank() && raw.endsWith(".apk", ignoreCase = true)) return raw
-    return "HanimeATV-v${info.version}-release.apk"
-}
+fun apkFileName(info: UpdateInfo) = "HanimeATV-v${info.version}-release.apk"
 
-internal fun verifyApkDownload(file: File, expectedSize: Long) {
+internal fun verifyApkDownload(file: File, expectedSize: Long, sha256: String = "") {
     if (file.length() == 0L || (expectedSize > 0 && file.length() != expectedSize)) {
         throw IOException("安装包下载不完整，请重新下载")
+    }
+    if (sha256.isNotEmpty()) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count == -1) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        check(actual.equals(sha256, ignoreCase = true)) { "安装包校验失败，请重新下载" }
     }
     ZipFile(file).use { zip ->
         if (zip.getEntry("AndroidManifest.xml") == null) {

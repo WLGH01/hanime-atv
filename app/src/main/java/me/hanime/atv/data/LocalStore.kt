@@ -49,6 +49,14 @@ class LocalStore(context: Context) {
         get() = prefs.getString(KEY_SKIPPED_VERSION, null)
         set(value) = prefs.edit().putString(KEY_SKIPPED_VERSION, value).apply()
 
+    var downloadedUpdate: String?
+        get() = prefs.getString("downloaded_update", null)
+        set(value) = prefs.edit().putString("downloaded_update", value).apply()
+
+    var awaitingInstallPermission: Boolean
+        get() = prefs.getBoolean("awaiting_install_permission", false)
+        set(value) = prefs.edit().putBoolean("awaiting_install_permission", value).apply()
+
     var searchHistory: List<String>
         get() = prefs.getString(KEY_SEARCH, null)?.let { raw ->
             runCatching {

@@ -30,6 +30,7 @@ val releaseStoreFile = keystoreProps.getProperty("storeFile")
 android {
     namespace = "me.hanime.atv"
     compileSdk = 35
+    buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "me.hanime.atv"

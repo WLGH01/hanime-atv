@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -155,7 +156,7 @@ fun SettingsScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
                         Text("检查中…", color = Palette.TextSecondary, fontSize = 12.sp)
                     } else {
                         TvButton(
-                            if (state is UpdateState.Available || state is UpdateState.Ready) "有可用更新" else "检查更新",
+                            if (state is UpdateState.Downloading) "查看下载" else "检查更新",
                             { vm.checkUpdate() },
                             primary = state is UpdateState.Available || state is UpdateState.Ready,
                         )
@@ -174,22 +175,20 @@ fun SettingsScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
                     }
 
                     is UpdateState.Ready -> {
+                        val context = LocalContext.current
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            if (vm.canInstallPackages) {
-                                "下载完成，点击「立即安装」继续"
-                            } else {
-                                "下载完成，但还没有「安装未知应用」权限"
-                            },
-                            color = if (vm.canInstallPackages) Palette.Success else Palette.Danger,
+                            "v${state.info.version} 已验证，可继续安装",
+                            color = Palette.Success,
                             fontSize = 12.sp,
                         )
                         Spacer(Modifier.height(8.dp))
                         TvButton(
-                            if (vm.canInstallPackages) "立即安装" else "去授权安装",
-                            { vm.installUpdate() },
+                            "立即安装",
+                            { vm.installUpdate(context) },
                             primary = true,
                         )
+                        TvButton("更多安装方式", { vm.openUpdateDialog() })
                     }
 
                     is UpdateState.Failed -> {

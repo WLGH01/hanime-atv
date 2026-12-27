@@ -53,6 +53,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         // 用户从系统"允许安装应用"设置页返回时，若已授权则自动继续安装
-        vm.onAppResume()
+        vm.onAppResume(this)
     }
 }

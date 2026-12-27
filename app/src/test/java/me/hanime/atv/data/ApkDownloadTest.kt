@@ -28,5 +28,9 @@ class ApkDownloadTest {
         assertThrows(IOException::class.java) { verifyApkDownload(file, file.length() + 1) }
         verifyApkDownload(file, file.length())
         verifyApkDownload(file, 0)
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        verifyApkDownload(file, file.length(), sha)
+        assertThrows(IllegalStateException::class.java) { verifyApkDownload(file, file.length(), "0".repeat(64)) }
     }
 }

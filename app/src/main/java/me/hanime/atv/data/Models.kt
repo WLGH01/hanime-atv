@@ -230,6 +230,8 @@ data class UpdateInfo(
     val apkUrl: String?,
     val apkSize: Long,
     val publishedAt: String,
+    val sha256: String = "",
+    val versionCode: Int? = null,
 )
 
 sealed interface UpdateState {

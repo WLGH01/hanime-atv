@@ -6,6 +6,7 @@
 
 ## 1.1.x 更新要点
 
+- **1.1.10 电视更新安装**　下载并校验正式包后，应用在前台直接打开系统安装页。未弹出时可再按「立即安装」切换入口，或选择「备用安装」。旧版若无法打开安装页，请先用电视文件管理器覆盖安装本版。
 - **1.1.7 首页与电视安装**　从详情返回时恢复原栏目、影片焦点和滚动位置，首页大图按可用高度缩放。下载后检查安装包，使用系统安装会话打开确认页，若电视没有弹出确认页，可选择「兼容安装」。旧版若无法打开安装页，请先通过电视文件管理器手动安装本版正式包。
 - **1.1.6 首页选片**：首页各栏目和「继续观看」统一预留两行标题、一行信息，减少横向切换时的上下跳动。保留选中放大效果，并为焦点框增加上下留白。
 - **1.1.5 订阅页解析对齐真实页面结构**：作者列表按 `.subscriptions-nav .subscriptions-artist-card`（标题 `.card-mobile-title`、头像取第二张 img）、作品区按 `.content-padding-new` 内的 `.video-item-container` 解析，避免订阅页作者/作品抓空或混入其它区块。
@@ -59,10 +60,11 @@
 ## 应用内更新
 
 - 版本号统一放在根目录 `version.properties`（`versionCode` / `versionName`）。
-- CI 每次构建会以 `v<versionName>` 作为 tag 发布 Release（例如 `v1.1.0`），并上传 release/debug 两个 APK。
-- App 启动时（6 小时内最多一次）与「设置 → 版本与更新」会请求 GitHub `releases/latest`，比较版本号，下载 `*-release.apk`；下载完成后在弹窗里点「立即安装」再拉起系统安装器。
-- 首次安装需要允许「安装未知应用」；App 会打开系统授权页，允许后返回电视会自动继续安装。
-- 数据库/文件权限使用 `FileProvider`，安装包下载在应用缓存目录。
+- CI 以 `v<versionName>` 为标签发布正式包与调试包。应用只下载正式包，发布者可在同一 Release 中附加 `update.json`。
+- 正式版启动时自动检查更新，也可以在「设置 → 版本与更新」手动检查。清单不可用时回退到 GitHub Releases API。
+- 应用校验大小、SHA-256、包名、版本和签名后，在前台通过 `ACTION_VIEW` 打开 APK。若启动失败，依次尝试 `ACTION_INSTALL_PACKAGE` 和已授权的系统安装会话。
+- 如需权限，选择「授权设置」允许安装未知应用，返回后继续安装。选择后台下载后，可在设置中继续安装或保存 APK。
+- `FileProvider` 只向安装器临时授予更新包的读取权限。
 - **签名**：仓库内 `keystore/hanime-atv.jks` + `keystore.properties` 是固定的自用签名（公开仓库含私钥，仅用于自用分发，切勿用于正式商店）。之前 `build-*` 版本由 CI 临时 debug 签名，与本版本签名不一致，**从旧版本升级需要先卸载一次**；之后再更新即可覆盖安装。
 
 ## 构建
@@ -86,14 +88,14 @@
 3. 上传 artifact；
 4. 创建/更新 `v<versionName>` 的 Release（APK 命名 `HanimeATV-v<version>-release.apk`），可直接下载安装。
 
-> release 包使用 debug 签名以便直接安装分发，请勿用于正式商店发布。
+> 正式包沿用仓库固定的自用签名，请勿用于正式商店发布。
 
 ## 安装
 
 ```bash
-adb install -r HanimeATV-v1.1.0-release.apk
+adb install -r HanimeATV-v1.1.10-release.apk
 # 或
-adb connect <电视IP>:5555 && adb install -r HanimeATV-v1.1.0-release.apk
+adb connect <电视IP>:5555 && adb install -r HanimeATV-v1.1.10-release.apk
 ```
 
 也可以把 APK 拷到 U 盘，使用电视上的文件管理器安装。

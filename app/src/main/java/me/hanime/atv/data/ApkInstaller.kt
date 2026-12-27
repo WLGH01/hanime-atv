@@ -3,12 +3,16 @@ package me.hanime.atv.data
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.provider.MediaStore
+import android.provider.MediaStore.MediaColumns
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -26,7 +30,36 @@ class InstallStatusReceiver : BroadcastReceiver() {
     }
 }
 
+internal enum class InstallRoute { VIEW, INSTALL_PACKAGE, SESSION, SETTINGS }
+
+internal fun installRoutes(first: InstallRoute, authorized: Boolean): List<InstallRoute> {
+    val fallback = if (authorized) InstallRoute.SESSION else InstallRoute.SETTINGS
+    return when (first) {
+        InstallRoute.VIEW -> listOf(InstallRoute.VIEW, InstallRoute.INSTALL_PACKAGE, fallback)
+        InstallRoute.INSTALL_PACKAGE -> listOf(InstallRoute.INSTALL_PACKAGE, fallback)
+        else -> listOf(fallback)
+    }
+}
+
 object ApkInstaller {
+    const val MIME = "application/vnd.android.package-archive"
+
+    @Suppress("DEPRECATION")
+    fun verify(context: Context, apk: File, info: UpdateInfo): Int {
+        verifyApkDownload(apk, info.apkSize, info.sha256)
+        val pm = context.packageManager
+        val archive = pm.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNATURES)
+            ?: error("系统无法识别此安装包，请重新下载")
+        val installed = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+        check(archive.packageName == installed.packageName) { "安装包与当前应用包名不同，请使用正式版" }
+        check(archive.versionName == info.version && archive.versionCode > installed.versionCode &&
+            (info.versionCode == null || archive.versionCode == info.versionCode)) { "安装包版本不匹配或版本过低" }
+        val signers = installed.signatures?.toSet().orEmpty()
+        check(signers.isNotEmpty() && signers == archive.signatures?.toSet()) {
+            "签名与已安装版本不同，无法覆盖安装"
+        }
+        return archive.versionCode
+    }
     fun canRequestInstall(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
             runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
@@ -48,7 +81,7 @@ object ApkInstaller {
     fun prepare(context: Context, apk: File): Int {
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            setAppPackageName(context.packageName.removeSuffix(".debug"))
+            setAppPackageName(context.packageName)
             setSize(apk.length())
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
@@ -85,20 +118,36 @@ object ApkInstaller {
         runCatching { context.packageManager.packageInstaller.abandonSession(id) }
     }
 
-    /** 兼容不支持安装会话的电视。由前台界面发起，只临时授予这一个 APK 的读取权限。 */
     @Suppress("DEPRECATION")
-    fun installCompatible(context: Context, apk: File): Boolean {
-        val uri = runCatching {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk)
-        }.getOrNull() ?: return false
-        val mime = "application/vnd.android.package-archive"
-        return listOf(
-            Intent(Intent.ACTION_INSTALL_PACKAGE).setDataAndType(uri, mime),
-            Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime),
-        ).any { intent ->
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            intent.clipData = ClipData.newRawUri("APK", uri)
-            runCatching { context.startActivity(intent) }.isSuccess
+    internal fun launch(context: Context, apk: File, route: InstallRoute): Boolean = runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk)
+        val action = if (route == InstallRoute.VIEW) Intent.ACTION_VIEW else Intent.ACTION_INSTALL_PACKAGE
+        context.startActivity(Intent(action).apply {
+            setDataAndType(uri, MIME)
+            clipData = ClipData.newUri(context.contentResolver, "update", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        })
+    }.isSuccess
+
+    /** Android 10+ 直接写入下载目录，旧系统只写入用户通过文件选择器指定的位置。 */
+    fun saveCopy(context: Context, apk: File, destination: Uri?) {
+        val resolver = context.contentResolver
+        val uri = destination ?: if (Build.VERSION.SDK_INT >= 29) {
+            resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+                put(MediaColumns.DISPLAY_NAME, apk.name)
+                put(MediaColumns.MIME_TYPE, MIME)
+                put(MediaColumns.IS_PENDING, 1)
+            }) ?: error("无法创建下载文件")
+        } else error("请选择保存位置")
+        try {
+            val output = resolver.openOutputStream(uri) ?: error("无法写入安装包")
+            output.use { stream -> apk.inputStream().use { it.copyTo(stream) } }
+            if (destination == null && Build.VERSION.SDK_INT >= 29) {
+                check(resolver.update(uri, ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }, null, null) > 0)
+            }
+        } catch (e: Exception) {
+            if (destination == null) runCatching { resolver.delete(uri, null, null) }
+            throw e
         }
     }
 

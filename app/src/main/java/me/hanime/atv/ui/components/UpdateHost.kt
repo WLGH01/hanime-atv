@@ -1,5 +1,8 @@
 package me.hanime.atv.ui.components
 
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +38,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withResumed
+import me.hanime.atv.data.ApkInstaller
 import me.hanime.atv.data.UpdateState
 import me.hanime.atv.ui.AppViewModel
 import me.hanime.atv.ui.theme.Palette
@@ -55,6 +61,10 @@ fun UpdateHost(vm: AppViewModel) {
 
     val state = vm.updateState
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val saveApk = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ApkInstaller.MIME)) {
+        if (it != null) vm.saveUpdate(it)
+    }
     val primaryFocus = remember { FocusRequester() }
 
     // Downloading -> Ready -> Failed 按钮会更换，状态一变就重新把焦点交给主按钮
@@ -65,6 +75,7 @@ fun UpdateHost(vm: AppViewModel) {
         else -> "idle"
     }
     LaunchedEffect(stateKey) {
+        if (state is UpdateState.Ready) lifecycle.withResumed { vm.installIfPending(context) }
         // 弹窗是独立窗口，刚创建时焦点节点可能还没挂载：延迟 120ms 再请求，失败则短暂重试
         repeat(6) {
             delay(120)
@@ -136,11 +147,11 @@ fun UpdateHost(vm: AppViewModel) {
                     }
 
                     is UpdateState.Ready -> {
-                        Text("下载完成", color = Palette.Success, fontSize = 13.sp)
+                        Text("下载完成，已验证安装包", color = Palette.Success, fontSize = 13.sp)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            if (vm.canInstallPackages) "请在系统安装页确认。若未弹出，可尝试「兼容安装」"
-                            else "请允许 Hanime ATV 安装未知应用，授权后返回会自动继续",
+                            if (vm.installPermissionConfirmed) "若系统安装器没有响应，可选择「备用安装」或保存安装包。"
+                            else "需要授权时，请在「授权设置」中允许 Hanime ATV 安装应用。",
                             color = Palette.TextTertiary,
                             fontSize = 11.sp,
                         )
@@ -178,18 +189,23 @@ fun UpdateHost(vm: AppViewModel) {
 
                         is UpdateState.Ready -> {
                             TvButton(
-                                when {
-                                    vm.preparingInstall -> "准备中…"
-                                    !vm.canInstallPackages -> "去授权安装"
-                                    else -> "立即安装"
-                                },
-                                onClick = { vm.installUpdate() },
+                                if (vm.preparingInstall) "准备中…" else "立即安装",
+                                onClick = { vm.installUpdate(context) },
                                 primary = true,
                                 focusRequester = primaryFocus,
                             )
-                            if (vm.canInstallPackages) {
-                                TvButton("兼容安装", onClick = { vm.installUpdate(context) })
+                            if (vm.installPermissionConfirmed) {
+                                TvButton("备用安装", onClick = { vm.installUpdate(context, backup = true) })
+                            } else {
+                                TvButton("授权设置", onClick = { vm.openInstallSettings(context) })
                             }
+                            TvButton("保存安装包", onClick = {
+                                if (!vm.preparingInstall) {
+                                    if (Build.VERSION.SDK_INT >= 29) vm.saveUpdate()
+                                    else runCatching { saveApk.launch(state.file.name) }
+                                        .onFailure { vm.showToast("此设备没有系统文件选择器") }
+                                }
+                            })
                             TvButton("稍后", onClick = { vm.dismissUpdateDialog() })
                         }
 
