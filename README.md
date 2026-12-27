@@ -60,7 +60,7 @@
 ## 应用内更新
 
 - 版本号统一放在根目录 `version.properties`（`versionCode` / `versionName`）。
-- CI 以 `v<versionName>` 为标签发布正式包与调试包。应用只下载正式包，发布者可在同一 Release 中附加 `update.json`。
+- CI 以 `v<versionName>` 为标签发布正式包、调试包与 `update.json`。应用只下载清单中的正式包。
 - 正式版启动时自动检查更新，也可以在「设置 → 版本与更新」手动检查。清单不可用时回退到 GitHub Releases API。
 - 应用校验大小、SHA-256、包名、版本和签名后，在前台通过 `ACTION_VIEW` 打开 APK。若启动失败，依次尝试 `ACTION_INSTALL_PACKAGE` 和已授权的系统安装会话。
 - 如需权限，选择「授权设置」允许安装未知应用，返回后继续安装。选择后台下载后，可在设置中继续安装或保存 APK。
