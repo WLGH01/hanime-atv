@@ -1,5 +1,6 @@
 package me.hanime.atv.data
 
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -17,6 +18,8 @@ object HtmlParser {
     private val userLink = Regex("""/user/(\d+)""")
     private val viewsAndDate = Regex("""觀看次數[：:]\s*(.+?)[\s\u00a0]+(\d{4}-\d{2}-\d{2})""")
     private val sourceScript = Regex("""const source\s*=\s*'([^']+)'""")
+    private val fileQuality = Regex("""-(\d{3,4})p\.mp4$""", RegexOption.IGNORE_CASE)
+    private val attrQuality = Regex("""(\d{3,4})p?""", RegexOption.IGNORE_CASE)
     private val pageParam = Regex("""[?&]page=(\d+)""")
     private val tagCount = Regex("""\s*[（(]\s*\d+\s*[)）]\s*$""")
 
@@ -307,6 +310,39 @@ object HtmlParser {
 
     // ---------------------------------------------------------------- 详情页
 
+    private fun videoSources(body: Element, player: Element?, code: String): List<VideoSource> {
+        val page = "$BASE/watch?v=$code".toHttpUrl()
+        fun mp4(raw: String) = page.resolve(raw.trim())
+            ?.takeIf { it.encodedPath.endsWith(".mp4", ignoreCase = true) }
+
+        val sources = mutableMapOf<Int, VideoSource>()
+        fun add(node: Element) {
+            // 与 hanime-dl 一致，初始化前地址在 data-src，src 也可能仍是占位符。
+            for (attr in listOf("src", "data-src")) {
+                val url = mp4(node.attr(attr)) ?: continue
+                val quality = fileQuality.find(url.encodedPath)
+                    ?: attrQuality.matchEntire(node.attr("size").ifBlank { node.attr("label") }.trim())
+                    ?: continue
+                val height = quality.groupValues[1].toInt()
+                sources.getOrPut(height) {
+                    VideoSource(label = "${height}P", url = url.toString(), type = "video/mp4")
+                }
+                return
+            }
+        }
+
+        (player ?: body).select("source[src], source[data-src]").forEach(::add)
+        player?.let(::add)
+        if (sources.isNotEmpty()) return sources.toSortedMap(reverseOrder()).values.toList()
+
+        // 兼容只在脚本中提供单个直链的旧播放页。
+        return body.select("script").mapNotNull { script ->
+            val raw = sourceScript.find(script.data())?.groupValues?.get(1) ?: return@mapNotNull null
+            val url = mp4(raw) ?: return@mapNotNull null
+            VideoSource(label = "自动", url = url.toString(), type = "video/mp4")
+        }.distinctBy { it.url }
+    }
+
     fun parseVideo(html: String, code: String): VideoDetail {
         val doc = doc(html)
         val body = doc.body()
@@ -314,30 +350,8 @@ object HtmlParser {
 
         val title = body.selectFirst("h3#shareBtn-title")?.text()?.trim()
             ?: doc.title().substringAfter("|", "").trim()
-        val player = body.selectFirst("video#player")
+        val player = body.selectFirst("video#player") ?: body.selectFirst("video")
         val cover = player?.attr("poster").orEmpty()
-
-        val sources = mutableListOf<VideoSource>()
-        player?.select("source")?.forEach { s ->
-            val url = s.absUrl("src").ifBlank { s.attr("src") }
-            if (url.isNotBlank()) {
-                val size = s.attr("size").trim()
-                sources += VideoSource(
-                    label = if (size.isBlank() || size == "0") "原画" else "${size}P",
-                    url = url,
-                    type = s.attr("type").ifBlank { "video/mp4" },
-                )
-            }
-        }
-        if (sources.isEmpty()) {
-            body.select("div#player-div-wrapper script, script").forEach { s ->
-                sourceScript.find(s.data())?.groupValues?.get(1)?.let { url ->
-                    sources += VideoSource(label = "自动", url = url, type = "video/mp4")
-                }
-            }
-        }
-        val sortedSources = sources.distinctBy { it.url }
-            .sortedByDescending { it.label.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
 
         val metaEl = body.select(".video-details-wrapper")
             .firstOrNull { it.text().contains("觀看次數") || it.text().contains("观看次数") }
@@ -383,7 +397,7 @@ object HtmlParser {
             tags = tags,
             artist = artist,
             artistAvatar = artistAvatar,
-            sources = sortedSources,
+            sources = videoSources(body, player, code),
             related = related,
             likeText = likeText,
             csrf = csrf,
